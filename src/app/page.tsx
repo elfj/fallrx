@@ -1,65 +1,936 @@
-import Image from "next/image";
+"use client";
+
+import { useState, useRef, useEffect } from "react";
+import type { PatientData, Prescription } from "@/lib/types";
+
+const ACCESS_PASSWORD = "nckubme";
+
+const COMORBIDITY_OPTIONS = [
+  "Hypertension",
+  "Diabetes Mellitus",
+  "Osteoarthritis",
+  "Osteoporosis",
+  "Parkinson's Disease",
+  "Stroke (CVA)",
+  "Heart Failure",
+  "COPD",
+  "Peripheral Neuropathy",
+  "Depression",
+  "Dementia / MCI",
+  "Chronic Kidney Disease",
+  "Visual Impairment",
+  "Vestibular Disorder",
+];
+
+const MEDICATION_OPTIONS = [
+  "Benzodiazepines",
+  "Antihypertensives",
+  "Diuretics",
+  "SSRIs / Antidepressants",
+  "Anticholinergics",
+  "Opioids",
+  "Antipsychotics",
+  "Anticonvulsants",
+  "Sedative-Hypnotics",
+  "Muscle Relaxants",
+];
+
+const defaultPatient: PatientData = {
+  name: "",
+  age: 72,
+  sex: "female",
+  bmi: 24.5,
+  bbs: 40,
+  tug: 14,
+  fesi: 28,
+  fallHistory: 1,
+  comorbidities: [],
+  medications: [],
+  cognitiveStatus: "normal",
+  mobilityAid: "none",
+  notes: "",
+};
 
 export default function Home() {
-  return (
-    <div className="flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex min-h-screen w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the page.tsx file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
+  const [authenticated, setAuthenticated] = useState(false);
+  const [passwordInput, setPasswordInput] = useState("");
+  const [passwordError, setPasswordError] = useState(false);
+
+  useEffect(() => {
+    if (sessionStorage.getItem("fallrx_auth") === "1") {
+      setAuthenticated(true);
+    }
+  }, []);
+
+  const handleLogin = () => {
+    if (passwordInput === ACCESS_PASSWORD) {
+      sessionStorage.setItem("fallrx_auth", "1");
+      setAuthenticated(true);
+      setPasswordError(false);
+    } else {
+      setPasswordError(true);
+    }
+  };
+
+  const [patient, setPatient] = useState<PatientData>(defaultPatient);
+  const [prescription, setPrescription] = useState<Prescription | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const resultRef = useRef<HTMLDivElement>(null);
+
+  // Video gait analysis state
+  const [videoFile, setVideoFile] = useState<File | null>(null);
+  const [videoFrames, setVideoFrames] = useState<string[]>([]);
+  const [viewAngles, setViewAngles] = useState<("lateral" | "frontal")[]>([]);
+  const [walkingPattern, setWalkingPattern] = useState<("straight" | "tug")[]>([]);
+  const [extracting, setExtracting] = useState(false);
+
+  const handleChange = (
+    field: keyof PatientData,
+    value: string | number | string[]
+  ) => {
+    setPatient((prev) => ({ ...prev, [field]: value }));
+  };
+
+  const toggleArrayItem = (field: "comorbidities" | "medications", item: string) => {
+    setPatient((prev) => {
+      const arr = prev[field];
+      return {
+        ...prev,
+        [field]: arr.includes(item)
+          ? arr.filter((x) => x !== item)
+          : [...arr, item],
+      };
+    });
+  };
+
+  const toggleViewAngle = (angle: "lateral" | "frontal") => {
+    setViewAngles((prev) =>
+      prev.includes(angle) ? prev.filter((a) => a !== angle) : [...prev, angle]
+    );
+  };
+
+  const toggleWalkingPattern = (pattern: "straight" | "tug") => {
+    setWalkingPattern((prev) =>
+      prev.includes(pattern)
+        ? prev.filter((p) => p !== pattern)
+        : [...prev, pattern]
+    );
+  };
+
+  const extractFrames = async (file: File): Promise<string[]> => {
+    return new Promise((resolve, reject) => {
+      const video = document.createElement("video");
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        reject(new Error("Canvas not supported"));
+        return;
+      }
+
+      video.muted = true;
+      video.playsInline = true;
+      video.preload = "auto";
+
+      video.onloadedmetadata = () => {
+        const duration = video.duration;
+        const maxFrames = 10;
+        const interval = Math.max(duration / maxFrames, 0.5);
+        const frames: string[] = [];
+        let currentTime = 0;
+
+        // Scale down to max 512px on longest side
+        const scale = Math.min(
+          512 / video.videoWidth,
+          512 / video.videoHeight,
+          1
+        );
+        canvas.width = Math.round(video.videoWidth * scale);
+        canvas.height = Math.round(video.videoHeight * scale);
+
+        const captureFrame = () => {
+          if (currentTime >= duration || frames.length >= maxFrames) {
+            URL.revokeObjectURL(video.src);
+            resolve(frames);
+            return;
+          }
+          video.currentTime = currentTime;
+        };
+
+        video.onseeked = () => {
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL("image/jpeg", 0.7);
+          frames.push(dataUrl.split(",")[1]);
+          currentTime += interval;
+          captureFrame();
+        };
+
+        captureFrame();
+      };
+
+      video.onerror = () => {
+        URL.revokeObjectURL(video.src);
+        reject(new Error("Failed to load video"));
+      };
+
+      video.src = URL.createObjectURL(file);
+    });
+  };
+
+  const handleVideoUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setVideoFile(file);
+    setVideoFrames([]);
+    setExtracting(true);
+
+    try {
+      const frames = await extractFrames(file);
+      setVideoFrames(frames);
+    } catch (err) {
+      console.error("Frame extraction failed:", err);
+      setError("Failed to extract frames from video. Please try a different file.");
+    } finally {
+      setExtracting(false);
+    }
+  };
+
+  const clearVideo = () => {
+    setVideoFile(null);
+    setVideoFrames([]);
+    setViewAngles([]);
+    setWalkingPattern([]);
+  };
+
+  const handleSubmit = async () => {
+    setLoading(true);
+    setError("");
+    setPrescription(null);
+    try {
+      const body: Record<string, unknown> = { ...patient };
+
+      if (videoFrames.length > 0 && viewAngles.length > 0 && walkingPattern.length > 0) {
+        body.video = {
+          frames: videoFrames,
+          viewAngles,
+          walkingPattern,
+        };
+      }
+
+      const res = await fetch("/api/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Request failed");
+      setPrescription(data);
+      setTimeout(() => resultRef.current?.scrollIntoView({ behavior: "smooth" }), 100);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Unknown error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePrint = () => window.print();
+
+  const riskColor = (level: string) => {
+    if (level === "low") return "bg-green-100 text-green-800 border-green-300";
+    if (level === "medium") return "bg-yellow-100 text-yellow-800 border-yellow-300";
+    return "bg-red-100 text-red-800 border-red-300";
+  };
+
+  const riskBadge = (level: string) => {
+    if (level === "low") return "bg-green-500";
+    if (level === "medium") return "bg-yellow-500";
+    return "bg-red-500";
+  };
+
+  if (!authenticated) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-teal-50 to-teal-100">
+        <div className="bg-white rounded-2xl shadow-lg border border-gray-200 p-8 w-full max-w-sm">
+          <div className="text-center mb-6">
+            <div className="w-14 h-14 bg-teal-600 rounded-xl flex items-center justify-center text-2xl font-bold text-white mx-auto mb-3">
+              Rx
+            </div>
+            <h1 className="text-2xl font-bold text-gray-800">FallRx</h1>
+            <p className="text-sm text-gray-500 mt-1">Please enter the access password</p>
+          </div>
+          <div className="space-y-4">
+            <input
+              type="password"
+              className={`w-full border rounded-lg px-4 py-3 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500 ${
+                passwordError
+                  ? "border-red-400 bg-red-50"
+                  : "border-gray-300"
+              }`}
+              placeholder="Password"
+              value={passwordInput}
+              onChange={(e) => {
+                setPasswordInput(e.target.value);
+                setPasswordError(false);
+              }}
+              onKeyDown={(e) => e.key === "Enter" && handleLogin()}
+              autoFocus
+            />
+            {passwordError && (
+              <p className="text-sm text-red-500">Incorrect password. Please try again.</p>
+            )}
+            <button
+              onClick={handleLogin}
+              className="w-full py-3 bg-teal-600 text-white font-semibold rounded-lg hover:bg-teal-700 focus:ring-4 focus:ring-teal-200 transition-all"
             >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+              Enter
+            </button>
+          </div>
+          <p className="text-xs text-gray-400 text-center mt-6">
+            NCKU Dept. of Biomedical Engineering
           </p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen">
+      {/* Header */}
+      <header className="bg-gradient-to-r from-teal-700 to-teal-600 text-white no-print">
+        <div className="max-w-5xl mx-auto px-6 py-8">
+          <div className="flex items-center gap-3 mb-2">
+            <div className="w-10 h-10 bg-white/20 rounded-lg flex items-center justify-center text-xl font-bold">
+              Rx
+            </div>
+            <h1 className="text-3xl font-bold tracking-tight">FallRx</h1>
+          </div>
+          <p className="text-teal-100 text-lg">
+            AI-Powered Fall Prevention Prescription Generator
+          </p>
+          <p className="text-teal-200 text-sm mt-1">
+            Evidence-based smart rehabilitation exercise prescription system
+          </p>
         </div>
+      </header>
+
+      <main className="max-w-5xl mx-auto px-6 py-8">
+        {/* Patient Input Form */}
+        <section className="no-print">
+          <h2 className="text-xl font-semibold mb-6 text-gray-800 flex items-center gap-2">
+            <span className="w-8 h-8 bg-teal-100 text-teal-700 rounded-full flex items-center justify-center text-sm font-bold">
+              1
+            </span>
+            Patient Assessment
+          </h2>
+
+          <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 space-y-6">
+            {/* Basic Info */}
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Patient Name
+                </label>
+                <input
+                  type="text"
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                  value={patient.name}
+                  onChange={(e) => handleChange("name", e.target.value)}
+                  placeholder="e.g., Wang Da-Ming"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Age
+                </label>
+                <input
+                  type="number"
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                  value={patient.age}
+                  onChange={(e) => handleChange("age", +e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Sex
+                </label>
+                <select
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                  value={patient.sex}
+                  onChange={(e) => handleChange("sex", e.target.value)}
+                >
+                  <option value="male">Male</option>
+                  <option value="female">Female</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  BMI
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                  value={patient.bmi}
+                  onChange={(e) => handleChange("bmi", +e.target.value)}
+                />
+              </div>
+            </div>
+
+            {/* Clinical Scores */}
+            <div>
+              <h3 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-3">
+                Clinical Assessment Scores
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    BBS (0-56)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={56}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                    value={patient.bbs}
+                    onChange={(e) => handleChange("bbs", +e.target.value)}
+                  />
+                  <p className="text-xs text-gray-400 mt-1">Berg Balance Scale</p>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    TUG (seconds)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                    value={patient.tug}
+                    onChange={(e) => handleChange("tug", +e.target.value)}
+                  />
+                  <p className="text-xs text-gray-400 mt-1">Timed Up and Go</p>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    FES-I (16-64)
+                  </label>
+                  <input
+                    type="number"
+                    min={16}
+                    max={64}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                    value={patient.fesi}
+                    onChange={(e) => handleChange("fesi", +e.target.value)}
+                  />
+                  <p className="text-xs text-gray-400 mt-1">
+                    Falls Efficacy Scale-Intl
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Falls (past 12 mo)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                    value={patient.fallHistory}
+                    onChange={(e) => handleChange("fallHistory", +e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Functional Status */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Cognitive Status
+                </label>
+                <select
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                  value={patient.cognitiveStatus}
+                  onChange={(e) => handleChange("cognitiveStatus", e.target.value)}
+                >
+                  <option value="normal">Normal</option>
+                  <option value="mci">Mild Cognitive Impairment (MCI)</option>
+                  <option value="dementia">Dementia</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  Mobility Aid
+                </label>
+                <select
+                  className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                  value={patient.mobilityAid}
+                  onChange={(e) => handleChange("mobilityAid", e.target.value)}
+                >
+                  <option value="none">None</option>
+                  <option value="cane">Cane</option>
+                  <option value="walker">Walker</option>
+                  <option value="wheelchair">Wheelchair</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Comorbidities */}
+            <div>
+              <h3 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-3">
+                Comorbidities
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                {COMORBIDITY_OPTIONS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => toggleArrayItem("comorbidities", c)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-all ${
+                      patient.comorbidities.includes(c)
+                        ? "bg-teal-100 border-teal-400 text-teal-800"
+                        : "bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100"
+                    }`}
+                  >
+                    {patient.comorbidities.includes(c) ? "✓ " : ""}
+                    {c}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Medications */}
+            <div>
+              <h3 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-3">
+                Fall-Risk Increasing Drugs (FRIDs)
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                {MEDICATION_OPTIONS.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => toggleArrayItem("medications", m)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-all ${
+                      patient.medications.includes(m)
+                        ? "bg-orange-100 border-orange-400 text-orange-800"
+                        : "bg-gray-50 border-gray-200 text-gray-600 hover:bg-gray-100"
+                    }`}
+                  >
+                    {patient.medications.includes(m) ? "✓ " : ""}
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Notes */}
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                Additional Clinical Notes
+              </label>
+              <textarea
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                rows={3}
+                value={patient.notes}
+                onChange={(e) => handleChange("notes", e.target.value)}
+                placeholder="Any additional relevant clinical information..."
+              />
+            </div>
+
+            {/* Video Gait Analysis */}
+            <div>
+              <h3 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-3">
+                Video Gait Analysis (Optional)
+              </h3>
+              <p className="text-xs text-gray-500 mb-3">
+                Upload a 10-20 second video of the patient walking for
+                AI-powered gait analysis. Select the camera angle and walking
+                pattern before uploading.
+              </p>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Camera View Angle
+                  </label>
+                  <div className="flex flex-col gap-2">
+                    {(["lateral", "frontal"] as const).map((angle) => (
+                      <label
+                        key={angle}
+                        className="flex items-center gap-2 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={viewAngles.includes(angle)}
+                          onChange={() => toggleViewAngle(angle)}
+                          className="w-4 h-4 text-teal-600 border-gray-300 rounded focus:ring-teal-500"
+                        />
+                        <span className="text-sm text-gray-700">
+                          {angle === "lateral"
+                            ? "Lateral (Side View) — Sagittal Plane"
+                            : "Frontal (Front View) — Coronal Plane"}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Walking Pattern
+                  </label>
+                  <div className="flex flex-col gap-2">
+                    {(["straight", "tug"] as const).map((pattern) => (
+                      <label
+                        key={pattern}
+                        className="flex items-center gap-2 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={walkingPattern.includes(pattern)}
+                          onChange={() => toggleWalkingPattern(pattern)}
+                          className="w-4 h-4 text-teal-600 border-gray-300 rounded focus:ring-teal-500"
+                        />
+                        <span className="text-sm text-gray-700">
+                          {pattern === "straight"
+                            ? "Straight-line Walking"
+                            : "TUG (Sit \u2192 Walk \u2192 Turn \u2192 Walk \u2192 Sit)"}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-2 border-dashed border-gray-300 rounded-lg p-4">
+                <div className="flex items-center gap-3">
+                  <input
+                    type="file"
+                    accept="video/*"
+                    onChange={handleVideoUpload}
+                    className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100"
+                  />
+                  {videoFile && (
+                    <button
+                      type="button"
+                      onClick={clearVideo}
+                      className="text-xs text-red-500 hover:text-red-700 whitespace-nowrap"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                {extracting && (
+                  <p className="text-sm text-teal-600 mt-3 flex items-center gap-2">
+                    <svg
+                      className="animate-spin h-4 w-4"
+                      viewBox="0 0 24 24"
+                    >
+                      <circle
+                        className="opacity-25"
+                        cx="12"
+                        cy="12"
+                        r="10"
+                        stroke="currentColor"
+                        strokeWidth="4"
+                        fill="none"
+                      />
+                      <path
+                        className="opacity-75"
+                        fill="currentColor"
+                        d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
+                      />
+                    </svg>
+                    Extracting frames from video...
+                  </p>
+                )}
+
+                {videoFrames.length > 0 && !extracting && (
+                  <div className="mt-3">
+                    <p className="text-sm text-green-600 font-medium mb-2">
+                      {videoFrames.length} frames extracted
+                      {videoFile && ` from ${videoFile.name}`}
+                    </p>
+                    <div className="flex gap-2 overflow-x-auto pb-2">
+                      {videoFrames.map((frame, i) => (
+                        <img
+                          key={i}
+                          src={`data:image/jpeg;base64,${frame}`}
+                          alt={`Frame ${i + 1}`}
+                          className="h-16 w-auto rounded border border-gray-200 flex-shrink-0"
+                        />
+                      ))}
+                    </div>
+                    {(viewAngles.length === 0 || walkingPattern.length === 0) && (
+                      <p className="text-xs text-amber-600 mt-2">
+                        Please select at least one camera view angle and one
+                        walking pattern above to enable video analysis.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Submit */}
+            <div className="pt-2">
+              <button
+                onClick={handleSubmit}
+                disabled={loading}
+                className="w-full md:w-auto px-8 py-3 bg-teal-600 text-white font-semibold rounded-lg
+                  hover:bg-teal-700 focus:ring-4 focus:ring-teal-200 transition-all
+                  disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+              >
+                {loading ? (
+                  <>
+                    <svg className="animate-spin h-5 w-5" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                    </svg>
+                    Generating Prescription...
+                  </>
+                ) : (
+                  "Generate Fall Prevention Prescription"
+                )}
+              </button>
+            </div>
+
+            {error && (
+              <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg p-4 text-sm">
+                <strong>Error:</strong> {error}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Prescription Result */}
+        {prescription && (
+          <section ref={resultRef} className="mt-10">
+            <div className="flex items-center justify-between mb-6 no-print">
+              <h2 className="text-xl font-semibold text-gray-800 flex items-center gap-2">
+                <span className="w-8 h-8 bg-teal-100 text-teal-700 rounded-full flex items-center justify-center text-sm font-bold">
+                  2
+                </span>
+                Generated Prescription
+              </h2>
+              <button
+                onClick={handlePrint}
+                className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 text-sm font-medium transition-colors"
+              >
+                Print / Save PDF
+              </button>
+            </div>
+
+            <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 space-y-6">
+              {/* Header for print */}
+              <div className="text-center border-b border-gray-200 pb-4">
+                <h3 className="text-2xl font-bold text-teal-700">
+                  FallRx — Fall Prevention Prescription
+                </h3>
+                <p className="text-sm text-gray-500 mt-1">
+                  AI-Generated Evidence-Based Prescription | {patient.name || "Patient"} |{" "}
+                  {new Date(prescription.generatedAt).toLocaleDateString()}
+                </p>
+              </div>
+
+              {/* Risk Level */}
+              <div
+                className={`rounded-lg border-2 p-4 flex items-center justify-between ${riskColor(
+                  prescription.riskLevel
+                )}`}
+              >
+                <div>
+                  <p className="text-sm font-medium uppercase tracking-wider">
+                    Fall Risk Classification
+                  </p>
+                  <p className="text-2xl font-bold mt-1 capitalize">
+                    {prescription.riskLevel} Risk
+                  </p>
+                </div>
+                <div className="text-right">
+                  <p className="text-sm font-medium">Risk Score</p>
+                  <p className="text-3xl font-bold">{prescription.riskScore}</p>
+                  <p className="text-xs">/100</p>
+                </div>
+              </div>
+
+              {/* Summary */}
+              <div>
+                <h4 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-2">
+                  Clinical Summary
+                </h4>
+                <p className="text-gray-700 leading-relaxed">
+                  {prescription.summary}
+                </p>
+              </div>
+
+              {/* Assessment */}
+              <div>
+                <h4 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-2">
+                  Detailed Risk Assessment
+                </h4>
+                <p className="text-gray-700 leading-relaxed text-sm">
+                  {prescription.assessment}
+                </p>
+              </div>
+
+              {/* Gait Analysis */}
+              {prescription.gaitAnalysis && (
+                <div>
+                  <h4 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-2">
+                    Video Gait Analysis
+                  </h4>
+                  <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
+                    <p className="text-sm text-gray-700 whitespace-pre-line">
+                      {prescription.gaitAnalysis}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Safety Alerts */}
+              {prescription.safetyAlerts?.length > 0 && (
+                <div className="bg-amber-50 border border-amber-200 rounded-lg p-4">
+                  <h4 className="text-sm font-semibold text-amber-800 uppercase tracking-wider mb-2">
+                    Safety Alerts
+                  </h4>
+                  <ul className="space-y-1">
+                    {prescription.safetyAlerts.map((alert, i) => (
+                      <li key={i} className="text-sm text-amber-700 flex items-start gap-2">
+                        <span className="mt-0.5">&#9888;</span>
+                        {alert}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Medication Alerts */}
+              {prescription.medications?.length > 0 && (
+                <div className="bg-orange-50 border border-orange-200 rounded-lg p-4">
+                  <h4 className="text-sm font-semibold text-orange-800 uppercase tracking-wider mb-2">
+                    Medication Review (FRIDs)
+                  </h4>
+                  <ul className="space-y-1">
+                    {prescription.medications.map((med, i) => (
+                      <li key={i} className="text-sm text-orange-700 flex items-start gap-2">
+                        <span className="mt-0.5">&#128138;</span>
+                        {med}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Training Plan */}
+              <div>
+                <h4 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-4">
+                  Personalized Training Plan
+                </h4>
+                <div className="space-y-4">
+                  {prescription.trainingPlan?.map((phase, i) => (
+                    <div
+                      key={i}
+                      className="border border-gray-200 rounded-lg overflow-hidden"
+                    >
+                      <div
+                        className={`px-4 py-2 text-white text-sm font-semibold ${
+                          i === 0
+                            ? "bg-teal-500"
+                            : i === 1
+                            ? "bg-teal-600"
+                            : "bg-teal-700"
+                        }`}
+                      >
+                        {phase.phase} — {phase.duration}
+                      </div>
+                      <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+                        <div>
+                          <span className="font-medium text-gray-600">
+                            Motor Task:
+                          </span>
+                          <p className="text-gray-800 mt-0.5">
+                            {phase.motorTask}
+                          </p>
+                        </div>
+                        <div>
+                          <span className="font-medium text-gray-600">
+                            Cognitive Task:
+                          </span>
+                          <p className="text-gray-800 mt-0.5">
+                            {phase.cognitiveTask}
+                          </p>
+                        </div>
+                        <div>
+                          <span className="font-medium text-gray-600">
+                            Dosage:
+                          </span>
+                          <p className="text-gray-800 mt-0.5">{phase.dosage}</p>
+                        </div>
+                        <div>
+                          <span className="font-medium text-gray-600">
+                            Technology:
+                          </span>
+                          <p className="text-gray-800 mt-0.5">
+                            {phase.technology}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* References */}
+              {prescription.references?.length > 0 && (
+                <div className="border-t border-gray-200 pt-4">
+                  <h4 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-2">
+                    Evidence References
+                  </h4>
+                  <ol className="space-y-1 list-decimal list-inside">
+                    {prescription.references.map((ref, i) => (
+                      <li key={i} className="text-xs text-gray-500">
+                        {ref}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+
+              {/* Disclaimer */}
+              <div className="border-t border-gray-200 pt-4 text-xs text-gray-400 text-center">
+                <p>
+                  This prescription was generated by FallRx, an AI clinical
+                  decision support system. It is intended to assist, not replace,
+                  clinical judgment. All recommendations should be reviewed and
+                  approved by the treating physician.
+                </p>
+                <p className="mt-1">
+                  Developed by Prof. Che-Wei Lin, Dept. of Biomedical
+                  Engineering, National Cheng Kung University
+                </p>
+                <p className="mt-1 flex items-center justify-center gap-1">
+                  <span className={`inline-block w-2 h-2 rounded-full ${riskBadge(prescription.riskLevel)}`} />
+                  Risk Level: {prescription.riskLevel.toUpperCase()} | Score: {prescription.riskScore}/100
+                </p>
+              </div>
+            </div>
+          </section>
+        )}
       </main>
+
+      {/* Footer */}
+      <footer className="no-print border-t border-gray-200 mt-12 py-6 text-center text-sm text-gray-400">
+        <p>
+          FallRx v1.0 | Smart Rehabilitation: Technology-Assisted Active Fall
+          Prevention Training
+        </p>
+        <p className="mt-1">
+          2026 Taiwan Academy of Physical Medicine and Rehabilitation Annual
+          Meeting
+        </p>
+      </footer>
     </div>
   );
 }
