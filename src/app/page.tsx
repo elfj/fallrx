@@ -225,8 +225,88 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Request failed");
+
+      if (!res.ok) {
+        const errText = await res.text();
+        try {
+          const errData = JSON.parse(errText);
+          throw new Error(errData.error || "Request failed");
+        } catch {
+          throw new Error(errText.slice(0, 300) || "Request failed");
+        }
+      }
+
+      // Read streamed response
+      const reader = res.body?.getReader();
+      if (!reader) throw new Error("No response stream");
+      const decoder = new TextDecoder();
+      let accumulated = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        accumulated += decoder.decode(value, { stream: true });
+      }
+
+      // Check for streaming error
+      if (accumulated.includes("__ERROR__:")) {
+        const errMsg = accumulated.split("__ERROR__:")[1];
+        throw new Error(errMsg || "AI generation failed");
+      }
+
+      // Extract JSON from accumulated text
+      const jsonMatch = accumulated.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        throw new Error("No valid response received. Please try again.");
+      }
+
+      // Repair and parse JSON (handles missing commas + truncation)
+      let jsonStr = jsonMatch[0];
+      let data;
+      let attempts = 0;
+      while (attempts < 20) {
+        try {
+          data = JSON.parse(jsonStr);
+          break;
+        } catch (e) {
+          if (e instanceof SyntaxError && attempts < 19) {
+            const msg = e.message;
+            // Missing comma — insert at error position
+            const posMatch = msg.match(/position (\d+)/);
+            if (posMatch && msg.includes("Expected ','")) {
+              const pos = parseInt(posMatch[1]);
+              jsonStr = jsonStr.slice(0, pos) + "," + jsonStr.slice(pos);
+              attempts++;
+              continue;
+            }
+            // Truncated JSON — close open brackets/braces
+            if (msg.includes("Unexpected end")) {
+              // Remove trailing incomplete string/value
+              jsonStr = jsonStr.replace(/,?\s*"[^"]*$/, "");
+              jsonStr = jsonStr.replace(/,?\s*$/, "");
+              // Count and close open delimiters
+              let opens = 0, openBraces = 0;
+              let inStr = false, esc = false;
+              for (const ch of jsonStr) {
+                if (esc) { esc = false; continue; }
+                if (ch === "\\" && inStr) { esc = true; continue; }
+                if (ch === '"') { inStr = !inStr; continue; }
+                if (inStr) continue;
+                if (ch === "[") opens++;
+                if (ch === "]") opens--;
+                if (ch === "{") openBraces++;
+                if (ch === "}") openBraces--;
+              }
+              for (let i = 0; i < opens; i++) jsonStr += "]";
+              for (let i = 0; i < openBraces; i++) jsonStr += "}";
+              attempts++;
+              continue;
+            }
+          }
+          throw e;
+        }
+      }
+      if (!data) throw new Error("Failed to parse AI response");
+      data.generatedAt = new Date().toISOString();
       setPrescription(data);
       setTimeout(() => resultRef.current?.scrollIntoView({ behavior: "smooth" }), 100);
     } catch (err: unknown) {

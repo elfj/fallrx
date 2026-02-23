@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import Anthropic from "@anthropic-ai/sdk";
 import { SYSTEM_PROMPT, buildUserPrompt } from "@/lib/prompts";
 
@@ -11,22 +11,20 @@ export async function POST(req: NextRequest) {
 
     const apiKey = process.env.ANTHROPIC_API_KEY;
     if (!apiKey) {
-      return NextResponse.json(
-        { error: "ANTHROPIC_API_KEY is not configured" },
-        { status: 500 }
+      return new Response(
+        JSON.stringify({ error: "ANTHROPIC_API_KEY is not configured" }),
+        { status: 500, headers: { "Content-Type": "text/plain" } }
       );
     }
 
     const client = new Anthropic({ apiKey });
 
-    // Build user message content — text-only or multimodal with video frames
     let userContent: Anthropic.MessageCreateParams["messages"][0]["content"];
 
     if (video?.frames?.length > 0) {
       const contentBlocks: Anthropic.MessageCreateParams["messages"][0]["content"] &
         object[] = [];
 
-      // Add image frames for gait analysis
       for (const frame of video.frames as string[]) {
         contentBlocks.push({
           type: "image" as const,
@@ -38,7 +36,6 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      // Add text prompt with video context
       contentBlocks.push({
         type: "text" as const,
         text: buildUserPrompt(patient, {
@@ -53,31 +50,52 @@ export async function POST(req: NextRequest) {
       userContent = buildUserPrompt(patient);
     }
 
-    const message = await client.messages.create({
+    // Stream token-by-token to keep connection alive and avoid Vercel timeout
+    const stream = client.messages.stream({
       model: "claude-sonnet-4-5-20250929",
-      max_tokens: 4096,
+      max_tokens: 8192,
       system: SYSTEM_PROMPT,
       messages: [{ role: "user", content: userContent }],
     });
 
-    const textBlock = message.content.find((b) => b.type === "text");
-    if (!textBlock || textBlock.type !== "text") {
-      return NextResponse.json(
-        { error: "No text response from AI" },
-        { status: 500 }
-      );
-    }
+    const encoder = new TextEncoder();
 
-    const raw = textBlock.text.trim();
-    // Strip markdown code fences if present
-    const jsonStr = raw.replace(/^```json?\s*/, "").replace(/\s*```$/, "");
-    const prescription = JSON.parse(jsonStr);
-    prescription.generatedAt = new Date().toISOString();
+    const readable = new ReadableStream({
+      async start(controller) {
+        try {
+          // Send immediate whitespace to establish connection and prevent edge timeout
+          controller.enqueue(encoder.encode(" "));
+          for await (const event of stream) {
+            if (
+              event.type === "content_block_delta" &&
+              event.delta.type === "text_delta"
+            ) {
+              controller.enqueue(encoder.encode(event.delta.text));
+            }
+          }
+          controller.close();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Unknown error";
+          controller.enqueue(
+            encoder.encode(`\n\n__ERROR__:${msg}`)
+          );
+          controller.close();
+        }
+      },
+    });
 
-    return NextResponse.json(prescription);
+    return new Response(readable, {
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-cache",
+      },
+    });
   } catch (err: unknown) {
     console.error("API Error:", err);
     const message = err instanceof Error ? err.message : "Unknown error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return new Response(JSON.stringify({ error: message }), {
+      status: 500,
+      headers: { "Content-Type": "text/plain" },
+    });
   }
 }

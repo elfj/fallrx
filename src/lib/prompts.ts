@@ -114,10 +114,22 @@ You MUST respond with a valid JSON object (no markdown fences, no extra text) wi
 2. Tailor the prescription to the specific patient profile
 3. Flag any fall-risk increasing drugs (FRIDs)
 4. Include at least 2 safety alerts
-5. Include at least 3 evidence references
+5. Include at least 3 evidence references (short author-year format)
 6. Be specific — avoid generic recommendations
 7. Consider cognitive status when designing cognitive tasks
-8. Adjust intensity for BMI, age, and comorbidities`;
+8. Adjust intensity for BMI, age, and comorbidities
+
+## CRITICAL — Keep Output Concise
+- summary: 2-3 sentences MAX
+- assessment: 3-5 sentences MAX
+- gaitAnalysis: bullet points, 1-2 sentences per item, no bold markdown
+- Each motorTask/cognitiveTask: 2-3 sentences MAX
+- Each dosage: 1 sentence
+- Each technology: 1 sentence
+- safetyAlerts: 1-2 sentences each, MAX 3 alerts
+- medications: 1 sentence each
+- references: short format "Author et al. Journal. Year;vol:pages." — MAX 5 references
+- Total response MUST be under 3000 tokens`;
 
 export function buildUserPrompt(
   patient: Record<string, unknown>,
