@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import type { PatientData, Prescription } from "@/lib/types";
 
 const COMORBIDITY_OPTIONS = [
@@ -58,6 +58,18 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const resultRef = useRef<HTMLDivElement>(null);
+
+  // Stats counter
+  const [stats, setStats] = useState({ pageViews: 0, reportsGenerated: 0 });
+
+  useEffect(() => {
+    // Record page view & fetch stats
+    fetch("/api/stats", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "pageView" }) })
+      .then(() => fetch("/api/stats"))
+      .then(r => r.json())
+      .then(setStats)
+      .catch(() => {});
+  }, []);
 
   // Video gait analysis state
   const [videoFile, setVideoFile] = useState<File | null>(null);
@@ -234,61 +246,146 @@ export default function Home() {
         throw new Error(errMsg || "AI generation failed");
       }
 
-      // Extract JSON from accumulated text
+      // Extract JSON — try complete object first, then treat as truncated
+      let jsonStr: string;
       const jsonMatch = accumulated.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) {
-        throw new Error("No valid response received. Please try again.");
+      if (jsonMatch) {
+        jsonStr = jsonMatch[0];
+      } else {
+        // No closing brace — response was truncated, take from first {
+        const firstBrace = accumulated.indexOf("{");
+        if (firstBrace === -1) {
+          throw new Error("No valid response received. Please try again.");
+        }
+        jsonStr = accumulated.slice(firstBrace);
       }
 
-      // Repair and parse JSON (handles missing commas + truncation)
-      let jsonStr = jsonMatch[0];
-      let data;
-      let attempts = 0;
-      while (attempts < 20) {
-        try {
-          data = JSON.parse(jsonStr);
-          break;
-        } catch (e) {
-          if (e instanceof SyntaxError && attempts < 19) {
-            const msg = e.message;
-            // Missing comma — insert at error position
-            const posMatch = msg.match(/position (\d+)/);
-            if (posMatch && msg.includes("Expected ','")) {
-              const pos = parseInt(posMatch[1]);
-              jsonStr = jsonStr.slice(0, pos) + "," + jsonStr.slice(pos);
-              attempts++;
-              continue;
-            }
-            // Truncated JSON — close open brackets/braces
-            if (msg.includes("Unexpected end")) {
-              // Remove trailing incomplete string/value
-              jsonStr = jsonStr.replace(/,?\s*"[^"]*$/, "");
-              jsonStr = jsonStr.replace(/,?\s*$/, "");
-              // Count and close open delimiters
-              let opens = 0, openBraces = 0;
-              let inStr = false, esc = false;
-              for (const ch of jsonStr) {
-                if (esc) { esc = false; continue; }
-                if (ch === "\\" && inStr) { esc = true; continue; }
-                if (ch === '"') { inStr = !inStr; continue; }
-                if (inStr) continue;
-                if (ch === "[") opens++;
-                if (ch === "]") opens--;
-                if (ch === "{") openBraces++;
-                if (ch === "}") openBraces--;
-              }
-              for (let i = 0; i < opens; i++) jsonStr += "]";
-              for (let i = 0; i < openBraces; i++) jsonStr += "}";
-              attempts++;
-              continue;
-            }
+      // Robust JSON repair using state machine
+      const repairJSON = (raw: string): string => {
+        // State-machine scan to find the last valid position
+        let inStr = false;
+        let esc = false;
+        const stack: string[] = []; // tracks open { and [
+        let lastSafePos = 0; // last position after a complete value
+
+        for (let i = 0; i < raw.length; i++) {
+          const ch = raw[i];
+          if (esc) { esc = false; continue; }
+          if (inStr) {
+            if (ch === "\\") { esc = true; continue; }
+            if (ch === '"') { inStr = false; lastSafePos = i + 1; }
+            continue;
           }
-          throw e;
+          // Outside string
+          if (ch === '"') { inStr = true; continue; }
+          if (ch === "{" || ch === "[") { stack.push(ch); continue; }
+          if (ch === "}" || ch === "]") { stack.pop(); lastSafePos = i + 1; continue; }
+          if (ch === ":" || ch === ",") { continue; }
+        }
+
+        // If we ended inside a string, truncate to before the opening quote
+        let repaired = raw;
+        if (inStr) {
+          // Find the opening quote of the unterminated string
+          let quotePos = raw.lastIndexOf('"', raw.length - 1);
+          // Walk back to find the actual opening quote (not escaped)
+          // The lastIndexOf gives us the last quote, which is the opening one since we're still inStr
+          // But we need to be more careful — scan backwards for unescaped quote
+          let searchFrom = raw.length - 1;
+          while (searchFrom >= 0) {
+            quotePos = raw.lastIndexOf('"', searchFrom);
+            if (quotePos <= 0) break;
+            // Check if this quote is escaped
+            let backslashes = 0;
+            for (let j = quotePos - 1; j >= 0 && raw[j] === "\\"; j--) backslashes++;
+            if (backslashes % 2 === 0) break; // unescaped quote found
+            searchFrom = quotePos - 1;
+          }
+          // Close the string at the end by adding a quote
+          repaired = raw.slice(0, raw.length) + '"';
+          // Re-scan to get correct stack state after closing the string
+          const stack2: string[] = [];
+          let inStr2 = false, esc2 = false;
+          for (let i = 0; i < repaired.length; i++) {
+            const c = repaired[i];
+            if (esc2) { esc2 = false; continue; }
+            if (inStr2) {
+              if (c === "\\") { esc2 = true; continue; }
+              if (c === '"') { inStr2 = false; }
+              continue;
+            }
+            if (c === '"') { inStr2 = true; continue; }
+            if (c === "{" || c === "[") stack2.push(c);
+            if (c === "}" || c === "]") stack2.pop();
+          }
+          // Clean up trailing comma or colon
+          repaired = repaired.replace(/[,:]\s*$/, "");
+          // Close all open delimiters
+          for (let i = stack2.length - 1; i >= 0; i--) {
+            repaired += stack2[i] === "{" ? "}" : "]";
+          }
+        } else if (stack.length > 0) {
+          // Not in string but unclosed brackets — truncated between values
+          repaired = raw.slice(0, lastSafePos);
+          repaired = repaired.replace(/,\s*$/, "");
+          // Re-scan for accurate stack
+          const stack2: string[] = [];
+          let inStr2 = false, esc2 = false;
+          for (let i = 0; i < repaired.length; i++) {
+            const c = repaired[i];
+            if (esc2) { esc2 = false; continue; }
+            if (inStr2) {
+              if (c === "\\") { esc2 = true; continue; }
+              if (c === '"') { inStr2 = false; }
+              continue;
+            }
+            if (c === '"') { inStr2 = true; continue; }
+            if (c === "{" || c === "[") stack2.push(c);
+            if (c === "}" || c === "]") stack2.pop();
+          }
+          for (let i = stack2.length - 1; i >= 0; i--) {
+            repaired += stack2[i] === "{" ? "}" : "]";
+          }
+        }
+
+        return repaired;
+      };
+
+      // Try parsing, repair if needed, then fix missing commas
+      let data;
+      try {
+        data = JSON.parse(jsonStr);
+      } catch {
+        jsonStr = repairJSON(jsonStr);
+        // Iterative fix for missing commas
+        let commaAttempts = 0;
+        while (commaAttempts < 10) {
+          try {
+            data = JSON.parse(jsonStr);
+            break;
+          } catch (e2) {
+            if (e2 instanceof SyntaxError && e2.message.includes("Expected ','")) {
+              const m = e2.message.match(/position (\d+)/);
+              if (m) {
+                const pos = parseInt(m[1]);
+                jsonStr = jsonStr.slice(0, pos) + "," + jsonStr.slice(pos);
+                commaAttempts++;
+                continue;
+              }
+            }
+            throw e2;
+          }
         }
       }
       if (!data) throw new Error("Failed to parse AI response");
       data.generatedAt = new Date().toISOString();
       setPrescription(data);
+      // Increment report counter
+      fetch("/api/stats", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: "report" }) })
+        .then(() => fetch("/api/stats"))
+        .then(r => r.json())
+        .then(setStats)
+        .catch(() => {});
       setTimeout(() => resultRef.current?.scrollIntoView({ behavior: "smooth" }), 100);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Unknown error");
@@ -1049,6 +1146,13 @@ export default function Home() {
           2026 Taiwan Academy of Physical Medicine and Rehabilitation Annual
           Meeting
         </p>
+        <p className="mt-2 text-gray-500">
+          Contact: NCKU BME Prof. Che-Wei Lin &lt;<a href="mailto:lincw@mail.ncku.edu.tw" className="text-blue-500 hover:underline">lincw@mail.ncku.edu.tw</a>&gt;
+        </p>
+        <div className="mt-3 flex justify-center gap-6 text-xs text-gray-400">
+          <span>Page Views: {stats.pageViews.toLocaleString()}</span>
+          <span>Reports Generated: {stats.reportsGenerated.toLocaleString()}</span>
+        </div>
       </footer>
     </div>
   );

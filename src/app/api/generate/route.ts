@@ -53,7 +53,7 @@ export async function POST(req: NextRequest) {
     // Stream token-by-token to keep connection alive and avoid Vercel timeout
     const stream = client.messages.stream({
       model: "claude-sonnet-4-5-20250929",
-      max_tokens: 8192,
+      max_tokens: 16384,
       system: SYSTEM_PROMPT,
       messages: [{ role: "user", content: userContent }],
     });
