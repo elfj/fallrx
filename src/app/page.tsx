@@ -1,9 +1,7 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef } from "react";
 import type { PatientData, Prescription } from "@/lib/types";
-
-const ACCESS_PASSWORD = "nckubme";
 
 const COMORBIDITY_OPTIONS = [
   "Hypertension",
@@ -42,36 +40,19 @@ const defaultPatient: PatientData = {
   bmi: 24.5,
   bbs: 40,
   tug: 14,
-  fesi: 28,
+  fesi: undefined,
+  abc: undefined,
   fallHistory: 1,
   comorbidities: [],
   medications: [],
   cognitiveStatus: "normal",
   mobilityAid: "none",
+  prescriptionTarget: "rehab_professional",
+  exerciseSetting: "clinical",
   notes: "",
 };
 
 export default function Home() {
-  const [authenticated, setAuthenticated] = useState(false);
-  const [passwordInput, setPasswordInput] = useState("");
-  const [passwordError, setPasswordError] = useState(false);
-
-  useEffect(() => {
-    if (sessionStorage.getItem("fallrx_auth") === "1") {
-      setAuthenticated(true);
-    }
-  }, []);
-
-  const handleLogin = () => {
-    if (passwordInput === ACCESS_PASSWORD) {
-      sessionStorage.setItem("fallrx_auth", "1");
-      setAuthenticated(true);
-      setPasswordError(false);
-    } else {
-      setPasswordError(true);
-    }
-  };
-
   const [patient, setPatient] = useState<PatientData>(defaultPatient);
   const [prescription, setPrescription] = useState<Prescription | null>(null);
   const [loading, setLoading] = useState(false);
@@ -330,52 +311,6 @@ export default function Home() {
     return "bg-red-500";
   };
 
-  if (!authenticated) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-teal-50 to-teal-100">
-        <div className="bg-white rounded-2xl shadow-lg border border-gray-200 p-8 w-full max-w-sm">
-          <div className="text-center mb-6">
-            <div className="w-14 h-14 bg-teal-600 rounded-xl flex items-center justify-center text-2xl font-bold text-white mx-auto mb-3">
-              Rx
-            </div>
-            <h1 className="text-2xl font-bold text-gray-800">FallRx</h1>
-            <p className="text-sm text-gray-500 mt-1">Please enter the access password</p>
-          </div>
-          <div className="space-y-4">
-            <input
-              type="password"
-              className={`w-full border rounded-lg px-4 py-3 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500 ${
-                passwordError
-                  ? "border-red-400 bg-red-50"
-                  : "border-gray-300"
-              }`}
-              placeholder="Password"
-              value={passwordInput}
-              onChange={(e) => {
-                setPasswordInput(e.target.value);
-                setPasswordError(false);
-              }}
-              onKeyDown={(e) => e.key === "Enter" && handleLogin()}
-              autoFocus
-            />
-            {passwordError && (
-              <p className="text-sm text-red-500">Incorrect password. Please try again.</p>
-            )}
-            <button
-              onClick={handleLogin}
-              className="w-full py-3 bg-teal-600 text-white font-semibold rounded-lg hover:bg-teal-700 focus:ring-4 focus:ring-teal-200 transition-all"
-            >
-              Enter
-            </button>
-          </div>
-          <p className="text-xs text-gray-400 text-center mt-6">
-            NCKU Dept. of Biomedical Engineering
-          </p>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="min-h-screen">
       {/* Header */}
@@ -464,7 +399,7 @@ export default function Home() {
               <h3 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-3">
                 Clinical Assessment Scores
               </h3>
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
                     BBS (0-56)
@@ -495,17 +430,37 @@ export default function Home() {
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
                     FES-I (16-64)
+                    <span className="text-xs text-gray-400 ml-1">Optional</span>
                   </label>
                   <input
                     type="number"
                     min={16}
                     max={64}
                     className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
-                    value={patient.fesi}
-                    onChange={(e) => handleChange("fesi", +e.target.value)}
+                    value={patient.fesi ?? ""}
+                    onChange={(e) => handleChange("fesi", e.target.value === "" ? "" : +e.target.value)}
+                    placeholder="—"
                   />
                   <p className="text-xs text-gray-400 mt-1">
                     Falls Efficacy Scale-Intl
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    ABC (0-100%)
+                    <span className="text-xs text-gray-400 ml-1">Optional</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                    value={patient.abc ?? ""}
+                    onChange={(e) => handleChange("abc", e.target.value === "" ? "" : +e.target.value)}
+                    placeholder="—"
+                  />
+                  <p className="text-xs text-gray-400 mt-1">
+                    Activities-specific Balance Confidence
                   </p>
                 </div>
                 <div>
@@ -604,17 +559,65 @@ export default function Home() {
               </div>
             </div>
 
-            {/* Notes */}
+            {/* Prescription Target & Exercise Setting */}
+            <div>
+              <h3 className="text-sm font-semibold text-gray-600 uppercase tracking-wider mb-3">
+                Prescription Settings
+              </h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Target Audience
+                  </label>
+                  <select
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                    value={patient.prescriptionTarget}
+                    onChange={(e) => handleChange("prescriptionTarget", e.target.value)}
+                  >
+                    <option value="rehab_professional">Rehabilitation Professional (PT/OT)</option>
+                    <option value="general_medical">General Medical Staff (Nurse/Aide)</option>
+                    <option value="patient_home">Patient / Caregiver (Home Program)</option>
+                  </select>
+                  <p className="text-xs text-gray-400 mt-1">
+                    Adjusts language complexity and detail level
+                  </p>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Exercise Setting
+                  </label>
+                  <select
+                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
+                    value={patient.exerciseSetting}
+                    onChange={(e) => handleChange("exerciseSetting", e.target.value)}
+                  >
+                    <option value="clinical">Clinical / Outpatient Rehab</option>
+                    <option value="home">Home-Based Program</option>
+                    <option value="community">Community / Group Program</option>
+                  </select>
+                  <p className="text-xs text-gray-400 mt-1">
+                    Adjusts equipment availability and supervision level
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Notes — Enhanced */}
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">
-                Additional Clinical Notes
+                Patient Clinical Description
               </label>
+              <p className="text-xs text-gray-500 mb-2">
+                Describe the patient&apos;s condition in your own words — diagnoses, functional
+                limitations, gait observations, rehab history, goals, etc. The AI will
+                analyze this alongside the structured data above.
+              </p>
               <textarea
                 className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-teal-500 focus:border-teal-500"
-                rows={3}
+                rows={5}
                 value={patient.notes}
                 onChange={(e) => handleChange("notes", e.target.value)}
-                placeholder="Any additional relevant clinical information..."
+                placeholder={"e.g., 73 y/o female s/p right hip ORIF 3 months ago, progressing well but still hesitant with turning. Mild sarcopenia noted. Goal: return to independent community ambulation and Tai Chi class. Currently on amlodipine and metformin..."}
               />
             </div>
 
@@ -925,36 +928,72 @@ export default function Home() {
                       >
                         {phase.phase} — {phase.duration}
                       </div>
-                      <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
-                        <div>
-                          <span className="font-medium text-gray-600">
-                            Motor Task:
-                          </span>
-                          <p className="text-gray-800 mt-0.5">
-                            {phase.motorTask}
-                          </p>
+                      <div className="p-4 space-y-3 text-sm">
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                          <div className="bg-blue-50 rounded-lg p-3">
+                            <span className="font-medium text-blue-700 text-xs uppercase tracking-wider">
+                              Balance Training
+                            </span>
+                            <p className="text-gray-800 mt-1">
+                              {phase.balanceTraining}
+                            </p>
+                          </div>
+                          <div className="bg-red-50 rounded-lg p-3">
+                            <span className="font-medium text-red-700 text-xs uppercase tracking-wider">
+                              Resistance Training
+                            </span>
+                            <p className="text-gray-800 mt-1">
+                              {phase.resistanceTraining}
+                            </p>
+                          </div>
+                          <div className="bg-green-50 rounded-lg p-3">
+                            <span className="font-medium text-green-700 text-xs uppercase tracking-wider">
+                              Aerobic Training
+                            </span>
+                            <p className="text-gray-800 mt-1">
+                              {phase.aerobicTraining}
+                            </p>
+                          </div>
+                          <div className="bg-purple-50 rounded-lg p-3">
+                            <span className="font-medium text-purple-700 text-xs uppercase tracking-wider">
+                              Flexibility Training
+                            </span>
+                            <p className="text-gray-800 mt-1">
+                              {phase.flexibilityTraining}
+                            </p>
+                          </div>
+                          <div className="bg-orange-50 rounded-lg p-3">
+                            <span className="font-medium text-orange-700 text-xs uppercase tracking-wider">
+                              Functional Training
+                            </span>
+                            <p className="text-gray-800 mt-1">
+                              {phase.functionalTraining}
+                            </p>
+                          </div>
+                          <div className="bg-indigo-50 rounded-lg p-3">
+                            <span className="font-medium text-indigo-700 text-xs uppercase tracking-wider">
+                              Cognitive / Dual-Task
+                            </span>
+                            <p className="text-gray-800 mt-1">
+                              {phase.cognitiveTask}
+                            </p>
+                          </div>
                         </div>
-                        <div>
-                          <span className="font-medium text-gray-600">
-                            Cognitive Task:
-                          </span>
-                          <p className="text-gray-800 mt-0.5">
-                            {phase.cognitiveTask}
-                          </p>
-                        </div>
-                        <div>
-                          <span className="font-medium text-gray-600">
-                            Dosage:
-                          </span>
-                          <p className="text-gray-800 mt-0.5">{phase.dosage}</p>
-                        </div>
-                        <div>
-                          <span className="font-medium text-gray-600">
-                            Technology:
-                          </span>
-                          <p className="text-gray-800 mt-0.5">
-                            {phase.technology}
-                          </p>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-gray-100">
+                          <div>
+                            <span className="font-medium text-gray-600">
+                              Dosage:
+                            </span>
+                            <p className="text-gray-800 mt-0.5">{phase.dosage}</p>
+                          </div>
+                          <div>
+                            <span className="font-medium text-gray-600">
+                              Technology / Equipment:
+                            </span>
+                            <p className="text-gray-800 mt-0.5">
+                              {phase.technology}
+                            </p>
+                          </div>
                         </div>
                       </div>
                     </div>
